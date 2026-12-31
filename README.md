@@ -31,4 +31,4 @@ hearth stop          # Stop Splash and reset iogpu.wired_limit_mb=0
 - Splash runs on `http://127.0.0.1:8080` so it never collides with Atrium on port `8000`.
 - `--served-model-name local` lets Atrium point at `local` permanently across model switches.
 - The LaunchAgent plist lives in `~/.config/hearth/com.user.hearth.plist`, never `~/Library/LaunchAgents/`.
-- Edit [config.env](config.env) to change defaults (`DEFAULT_MODEL`, `IDLE_RELEASE`, cache limits, and RAM profiles).
+- Edit [config.env](config.env) to change defaults (`DEFAULT_MODEL`, `MAX_CONTEXT`, `IDLE_RELEASE`, cache limits, and RAM profiles).
