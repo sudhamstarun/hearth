@@ -14,19 +14,21 @@ REPO_DIR="$(cd -P "$(dirname "$SOURCE")/.." && pwd)"
 SPLASH_HOST="127.0.0.1"
 SPLASH_PORT="${SPLASH_PORT:-8080}"
 SERVED_MODEL_NAME="local"
-DEFAULT_MODEL="qwen4"
+DEFAULT_MODEL="qwen36"
 
-MODEL_QWEN4="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
-KV_QWEN4="nvfp4"
+MODEL_QWEN36="unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M"
+KV_QWEN36="int8"
 MODEL_MUSE="mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit"
 KV_MUSE="q4_gs32_zpf16"
+MODEL_QWEN4="unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M"
+KV_QWEN4="nvfp4"
 
 MAX_CONTEXT="128K"
 IDLE_RELEASE="10m"
 MAX_CONCURRENT_REQUESTS="2"
-MAX_CACHE_DISK="16G"
-MAX_CACHE_DISK_WRITES="100G"
-PERSISTENT_CACHE="1"
+MAX_CACHE_DISK="0"
+MAX_CACHE_DISK_WRITES="0"
+PERSISTENT_CACHE="0"
 
 DEFAULT_PROFILE="max"
 PROFILE_MAX_RESERVE_GB="6"
@@ -37,6 +39,10 @@ WIRED_LIMIT_MB=""
 if [[ -f "${REPO_DIR}/config.env" ]]; then
   # shellcheck source=/dev/null
   source "${REPO_DIR}/config.env"
+fi
+if [[ -f "${REPO_DIR}/config.local.env" ]]; then
+  # shellcheck source=/dev/null
+  source "${REPO_DIR}/config.local.env"
 fi
 
 LABEL="com.user.hearth"
@@ -117,17 +123,26 @@ resolve_profile() {
 resolve_model() {
   local raw="${1:-${DEFAULT_MODEL}}"
   case "${raw}" in
-    qwen4|"${MODEL_QWEN4}")
-      RESOLVED_ALIAS="qwen4"
-      RESOLVED_MODEL="${MODEL_QWEN4}"
-      RESOLVED_KV="${KV_QWEN4}"
+    qwen36|qwen3.6|"${MODEL_QWEN36}")
+      RESOLVED_ALIAS="qwen36"
+      RESOLVED_MODEL="${MODEL_QWEN36}"
+      RESOLVED_KV="${KV_QWEN36}"
       ;;
     muse|muse-glimmer|"${MODEL_MUSE}")
       RESOLVED_ALIAS="muse"
       RESOLVED_MODEL="${MODEL_MUSE}"
       RESOLVED_KV="${KV_MUSE}"
       ;;
+    qwen4|"${MODEL_QWEN4}")
+      RESOLVED_ALIAS="qwen4"
+      RESOLVED_MODEL="${MODEL_QWEN4}"
+      RESOLVED_KV="${KV_QWEN4}"
+      ;;
     *)
+      if [[ "${raw}" != */* ]]; then
+        echo "Error: Unknown model alias '${raw}'. Use qwen36, muse, qwen4, or OWNER/REPO[:VARIANT]." >&2
+        exit 1
+      fi
       RESOLVED_ALIAS="${raw}"
       RESOLVED_MODEL="${raw}"
       RESOLVED_KV="int8"
@@ -306,22 +321,35 @@ build_plist_to() {
   if [[ -n "${SERVED_MODEL_NAME}" ]]; then
     args+=( "--served-model-name" "${SERVED_MODEL_NAME}" )
   fi
-  if [[ "${PERSISTENT_CACHE}" == "1" ]]; then
-    args+=( "--persistent-cache" "--max-cache-disk" "${MAX_CACHE_DISK}" "--max-cache-disk-writes" "${MAX_CACHE_DISK_WRITES}" )
+  if [[ -n "${MAX_CACHE_DISK}" ]]; then
+    args+=( "--max-cache-disk" "${MAX_CACHE_DISK}" )
+  fi
+  if [[ "${MAX_CACHE_DISK}" != "0" ]]; then
+    if [[ -n "${MAX_CACHE_DISK_WRITES}" && "${MAX_CACHE_DISK_WRITES}" != "0" ]]; then
+      args+=( "--max-cache-disk-writes" "${MAX_CACHE_DISK_WRITES}" )
+    fi
+    if [[ "${PERSISTENT_CACHE}" == "1" ]]; then
+      args+=( "--persistent-cache" )
+    fi
   fi
 
   mkdir -p "${CONFIG_DIR}" "${HOME}/Library/Logs"
   python3 - "${out_path}" "${LABEL}" "${brew_prefix}" "${SPLASH_PORT}" "${HOME}" "${args[@]}" <<'PY'
-import plistlib, sys
+import os, plistlib, sys
 out_path, label, brew_prefix, port, home = sys.argv[1:6]
 prog_args = sys.argv[6:]
+env_vars = {
+    "PATH": f"{brew_prefix}/bin:/usr/local/bin:/usr/bin:/bin",
+    "SPLASH_PORT": port,
+}
+for key in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HF_HUB_CACHE"):
+    val = os.environ.get(key)
+    if val:
+        env_vars[key] = val
 payload = {
     "Label": label,
     "ProgramArguments": prog_args,
-    "EnvironmentVariables": {
-        "PATH": f"{brew_prefix}/bin:/usr/local/bin:/usr/bin:/bin",
-        "SPLASH_PORT": port,
-    },
+    "EnvironmentVariables": env_vars,
     "RunAtLoad": True,
     "KeepAlive": {"SuccessfulExit": False},
     "StandardOutPath": f"{home}/Library/Logs/hearth.out.log",
@@ -466,7 +494,7 @@ cmd_restart() {
 
 cmd_use() {
   if [[ $# -lt 1 ]]; then
-    echo "Usage: hearth use <qwen4|muse|OWNER/REPO[:VARIANT]> [--profile max|balanced|safe]" >&2
+    echo "Usage: hearth use <qwen36|muse|qwen4|OWNER/REPO[:VARIANT]> [--profile max|balanced|safe]" >&2
     exit 1
   fi
   local target="$1"
@@ -476,6 +504,7 @@ cmd_use() {
 
 cmd_pi() {
   local profile=""
+  local model_arg=""
   local -a pi_args=()
   while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -483,6 +512,20 @@ cmd_pi() {
         [[ $# -ge 2 ]] || { echo "Error: --profile requires max, balanced, or safe." >&2; exit 1; }
         profile="$2"
         shift 2
+        ;;
+      --model)
+        [[ $# -ge 2 ]] || { echo "Error: --model requires a model alias or repo." >&2; exit 1; }
+        model_arg="$2"
+        shift 2
+        ;;
+      qwen36|qwen3.6|muse|muse-glimmer|qwen4)
+        if [[ -z "${model_arg}" && ${#pi_args[@]} -eq 0 ]]; then
+          model_arg="$1"
+          shift
+        else
+          pi_args+=( "$1" )
+          shift
+        fi
         ;;
       --)
         shift
@@ -496,9 +539,16 @@ cmd_pi() {
     esac
   done
 
-  if ! is_api_ready || [[ -n "${profile}" ]]; then
+  if ! is_api_ready || [[ -n "${profile}" ]] || [[ -n "${model_arg}" ]]; then
+    local -a start_args=()
+    if [[ -n "${model_arg}" ]]; then
+      start_args+=( "${model_arg}" )
+    fi
     if [[ -n "${profile}" ]]; then
-      cmd_start --profile "${profile}"
+      start_args+=( "--profile" "${profile}" )
+    fi
+    if (( ${#start_args[@]} > 0 )); then
+      cmd_start "${start_args[@]}"
     else
       cmd_start
     fi
@@ -568,8 +618,9 @@ cmd_status() {
 
 cmd_models() {
   echo "Configured aliases:"
-  echo "  qwen4 -> ${MODEL_QWEN4} (kv=${KV_QWEN4})"
-  echo "  muse  -> ${MODEL_MUSE} (kv=${KV_MUSE})"
+  echo "  qwen36 -> ${MODEL_QWEN36} (kv=${KV_QWEN36}, RAM-only)"
+  echo "  muse   -> ${MODEL_MUSE} (kv=${KV_MUSE}, RAM-only)"
+  echo "  qwen4  -> ${MODEL_QWEN4} (kv=${KV_QWEN4}, streams PLE on 36 GB)"
   echo ""
   echo "Installed in Splash:"
   "$(find_splash)" list
@@ -591,10 +642,10 @@ Commands:
       Stop Splash LaunchAgent and reset iogpu.wired_limit_mb to 0. (Alias: off)
   restart [model] [--profile max|balanced|safe]
       Stop and start Splash (preserves active model and profile when omitted).
-  use <qwen4|muse|OWNER/REPO[:VARIANT]> [--profile max|balanced|safe]
+  use <qwen36|muse|qwen4|OWNER/REPO[:VARIANT]> [--profile max|balanced|safe]
       Switch the active Splash model.
-  pi [--profile max|balanced|safe] [pi-args...]
-      Start Splash if needed, then run 'splash pi --port ${SPLASH_PORT}'.
+  pi [qwen36|muse|qwen4] [--model <m>] [--profile max|balanced|safe] [pi-args...]
+      Start or switch Splash if needed, then run 'splash pi --port ${SPLASH_PORT}'.
   release
       Free GPU memory immediately via POST /v1/memory/release (keeps server ready).
   status

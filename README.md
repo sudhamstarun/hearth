@@ -25,7 +25,8 @@ A fast, zero-boot controller for [**Splash**](https://github.com/incoai/splash) 
 ## ⚡ Quick Start
 
 ```sh
-hearth pi            # Start Splash (qwen4) if stopped, then launch Pi
+hearth pi            # Start Splash (qwen36) if stopped, then launch Pi
+hearth pi muse       # Switch to Muse-Glimmer-1.5-30B and launch Pi
 hearth use muse      # Swap to Muse-Glimmer-1.5-30B-MLX-4bit in one command
 hearth release       # Unwire GPU memory immediately (keeps server warm)
 hearth stop          # Stop Splash and reset iogpu.wired_limit_mb=0
@@ -41,7 +42,8 @@ Running `splash serve` by hand means juggling `sudo sysctl`, port collisions, lo
 - **Coupled GPU memory cap.** Raises `iogpu.wired_limit_mb` when you start and resets it to `0` on `hearth stop`. Auto-scales from `hw.memsize`.
 - **Zero-reconfig model switching.** Advertises a stable `--served-model-name local` alias alongside the real model ID. Atrium stays pointed at `local` permanently, while `splash pi` picks up exact context limits, vision flags, and thinking maps automatically.
 - **Race-free restarts & fail-fast errors.** Waits for both `launchctl` exit and TCP port release before re-binding, verifies `/ready` *and* the active model ID on `/v1/models`, preserves state across `restart`, and aborts immediately on startup crashes instead of hanging.
-- **SSD-friendly defaults.** Caps context at `128K` and bounds the encrypted persistent prefix cache (`16G` disk quota, `100G/day` write budget) with `--idle-release 10m` automatic memory reclaim.
+- **RAM-only defaults.** Caps context at `128K`, disables SSD prefix caching completely (`--max-cache-disk 0`), and uses `--idle-release 10m` for automatic memory reclaim.
+- **In-Pi model switching.** Symlink `pi/hearth-switch.ts` into `~/.pi/agent/extensions/` to switch between `qwen36` and `muse` directly inside Pi via `/model`, `Ctrl+P`, or `/hearth`.
 - **Loopback-safe.** Binds to `127.0.0.1:8080` so it never collides with Atrium on port `8000`, and passes `--noproxy '*'` on all local health checks.
 
 ---
@@ -61,29 +63,26 @@ flowchart LR
 
 ## 📦 Installation
 
-### 1. Install dependencies
-
-```sh
-brew install incoai/tap/splash
-```
-
-### 2. Clone and symlink `hearth`
+### 1. Clone and run the installer
 
 ```sh
 git clone https://github.com/sudhamstarun/hearth.git ~/Developer/hearth
-chmod +x ~/Developer/hearth/bin/hearth
-ln -sf ~/Developer/hearth/bin/hearth ~/.local/bin/hearth
+~/Developer/hearth/install.sh
 ```
 
-### 3. Set `SPLASH_PORT` in `~/.zshrc`
+`install.sh` installs Splash if needed, links `~/.local/bin/hearth`, and links `~/.pi/agent/extensions/hearth-switch.ts` for in-Pi model switching.
 
-Both `splash` and `hearth` read `SPLASH_PORT` so nothing collides with port `8000`:
+### 2. Set `SPLASH_PORT` and `HF_TOKEN`
+
+Your dotfiles `.zshrc` sets `SPLASH_PORT=8080` and loads `~/.zshrc.local`. Add a free read-only Hugging Face token in `~/.zshrc.local` to avoid Hub rate limits:
 
 ```sh
-export SPLASH_PORT=8080
+echo 'export HF_TOKEN="hf_your_token_here"' >> ~/.zshrc.local
+chmod 600 ~/.zshrc.local
+source ~/.zshrc.local
 ```
 
-### 4. *(Optional)* Passwordless GPU cap
+### 3. *(Optional)* Passwordless GPU cap
 
 Skip `sudo` password prompts on `start` / `stop` with a rule scoped strictly to `iogpu.wired_limit_mb`:
 
@@ -100,11 +99,11 @@ sudo visudo -c -f /etc/sudoers.d/hearth-wired-limit
 
 | Command | Description |
 | :--- | :--- |
-| `hearth pi [--profile <p>] [args...]` | Start Splash if needed, then run `splash pi --port 8080 -- [args...]` |
+| `hearth pi [qwen36\|muse\|qwen4] [--profile <p>] [args...]` | Start or switch Splash if needed, then run `splash pi --port 8080 -- [args...]` |
 | `hearth start [model] [--profile <p>] [--wait <s>]` | Start Splash via on-demand LaunchAgent *(alias: `on`)* |
 | `hearth stop` | Stop LaunchAgent and reset `iogpu.wired_limit_mb=0` *(alias: `off`)* |
 | `hearth restart [model] [--profile <p>]` | Stop and start Splash (keeps active model and profile when omitted) |
-| `hearth use <model> [--profile <p>]` | Switch to `qwen4`, `muse`, or any `OWNER/REPO[:VARIANT]` |
+| `hearth use <model> [--profile <p>]` | Switch to `qwen36`, `muse`, `qwen4`, or any `OWNER/REPO[:VARIANT]` |
 | `hearth release` | Call `POST /v1/memory/release` to free GPU memory now *(keeps server ready)* |
 | `hearth status` | Show service state, active model, profile, GPU cap, and API health |
 | `hearth models` | Show configured aliases and models installed in Splash |
@@ -119,8 +118,9 @@ sudo visudo -c -f /etc/sudoers.d/hearth-wired-limit
 
 | Alias | Model ID | KV Format | Highlights |
 | :--- | :--- | :--- | :--- |
-| `qwen4` *(default)* | `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` | `nvfp4` | Fast coding & reasoning, vision, DFlash2 draft |
-| `muse` / `muse-glimmer` | `mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit` | `q4_gs32_zpf16` | Strong multimodal all-rounder, DFlash2 draft |
+| `qwen36` *(default)* | `unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q4_K_M` | `int8` | Fast 3B-active MoE, RAM-only on 36 GB, vision, DFlash2 draft |
+| `muse` / `muse-glimmer` | `mlx-community/Muse-Glimmer-1.5-30B-MLX-4bit` | `q4_gs32_zpf16` | Strong coding & agent dense model, RAM-only on 36 GB, vision, DFlash2 draft |
+| `qwen4` *(optional)* | `unsloth/Qwen4-35B-A3B-GGUF:UD-Q4_K_M` | `nvfp4` | 1M context, streams 11.5 GB PLE table from SSD on 36 GB |
 
 Pass any other Hugging Face model ref directly with `hearth use OWNER/REPO[:VARIANT]` (defaults to `kv=int8`). Passing the full ID of `qwen4` or `muse` keeps its tuned KV format automatically.
 
@@ -155,13 +155,13 @@ Edit [`config.env`](config.env) to tune defaults — `hearth` compares the rende
 | `SPLASH_HOST` | `127.0.0.1` | Bind host (`0.0.0.0` and IPv6 are normalized for health checks) |
 | `SPLASH_PORT` | `${SPLASH_PORT:-8080}` | Listen port (avoids Atrium on `8000`) |
 | `SERVED_MODEL_NAME` | `local` | Stable alias accepted alongside the real model ID |
-| `DEFAULT_MODEL` | `qwen4` | Model started when none is specified |
+| `DEFAULT_MODEL` | `qwen36` | Model started when none is specified |
 | `MAX_CONTEXT` | `128K` | Context cap passed as `--max-context` |
 | `IDLE_RELEASE` | `10m` | Idle duration before Splash unwires GPU memory |
 | `MAX_CONCURRENT_REQUESTS` | `2` | State arenas (tuned for Pi + Atrium on 36 GB) |
-| `PERSISTENT_CACHE` | `1` | Keep encrypted KV/state cache across restarts |
-| `MAX_CACHE_DISK` | `16G` | SSD prefix-cache quota |
-| `MAX_CACHE_DISK_WRITES` | `100G` | Average daily SSD write budget |
+| `PERSISTENT_CACHE` | `0` | Keep SSD cache across restarts (`1` requires `MAX_CACHE_DISK > 0`) |
+| `MAX_CACHE_DISK` | `0` | SSD prefix-cache quota (`0` disables SSD prefix caching completely) |
+| `MAX_CACHE_DISK_WRITES` | `0` | Daily SSD write budget (ignored when `MAX_CACHE_DISK=0`) |
 | `DEFAULT_PROFILE` | `max` | Default GPU wired memory profile |
 
 ---
@@ -190,7 +190,17 @@ ATRIUM_MAIL_SYNC_INTERVAL_SECONDS=1800
 
 ### Future Mac Studio (128 GB over Tailscale)
 
-Run Splash always-on on the Studio with `tailscale serve --bg 8080`, stop `hearth` on the laptop, and update only 3 lines in Atrium's `.env`:
+1. Run `~/Developer/hearth/install.sh` on the Mac Studio.
+2. Add machine-local overrides in `~/Developer/hearth/config.local.env` (gitignored):
+
+```dotenv
+DEFAULT_MODEL="qwen4"
+IDLE_RELEASE="off"
+MAX_CONTEXT="256K"
+MAX_CONCURRENT_REQUESTS="4"
+```
+
+3. Expose Splash with `tailscale serve --bg 8080`, stop `hearth` on the laptop, and update 3 lines in Atrium's `.env`:
 
 ```dotenv
 ATRIUM_LLM_LIFECYCLE=external
